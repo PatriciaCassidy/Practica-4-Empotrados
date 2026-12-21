@@ -219,12 +219,55 @@ Ejemplo: el coche se sale en una curva a la derecha y la recupera 700 ms despué
 Los cuatro mensajes salen siempre en este orden: `LINE_LOST` → `INIT_LINE_SEARCH` → `STOP_LINE_SEARCH` → `LINE_FOUND`. `LINE_FOUND` solo se envía si antes se envió `LINE_LOST`, como exige el enunciado. Una pérdida de menos de 40 ms no genera mensajes.
 
 ## 8. Detección del obstáculo y distancia final  
+El coche debe parar entre 5 y 8 cm del obstáculo, y cada cm fuera de rango penaliza un 1 % sobre el tiempo final.
+ 
+- **Lectura acotada:** `ECHO_TIMEOUT_US` = 5500 µs (≈ 95 cm). Sin eco, `dist = 255`. Distancia = `us / 58` (cm). Solo cuentan como cercanas las lecturas entre 2 cm y `STOP_CM`; así se ignoran ecos fantasma.
+- **Parada en seco compensando la inercia:** `STOP_CM` = 13 cm con `closeCount >= 1`. Al cortar los motores a 13 cm, la inercia lo desplaza unos 6-7 cm y queda dentro de 5-8 cm. Se guarda `lapMs` en ese instante y se envía `HALT` al ESP32 para que deje de mandar PING.
+- **Medida final fiable:** el coche espera `SETTLE_MS` = 350 ms para que se asiente, recoge hasta `N_SAMPLES` = 5 lecturas válidas (límite `STOP_TIMEOUT_MS` = 1200 ms), las ordena por inserción y envía la **mediana**, que descarta valores atípicos.
+ 
+El tiempo de vuelta se toma en el instante de la detección y no al enviar el mensaje, para que la espera de 350 ms y las lecturas no cuenten en el cronómetro.
 
 ## 9. Máquina de estados y LED  
+| Estado | Qué hace | LED |
+| --- | --- | --- |
+| `WAIT_READY` | Motores parados; envía `HELLO` cada 500 ms hasta recibir `READY` (WiFi y MQTT listos) | Azul |
+| `CALIBRATING` | Parado 200 ms leyendo los IR con los rangos fijos; luego envía `START` | Azul |
+| `RUNNING` | Sigue la línea, busca si la pierde y vigila el obstáculo | Verde (con línea) / Rojo (sin línea) |
+| `STOPPING` | Motores a 0; espera, calcula la mediana y envía `OBSTACLE:`, `END_LAP:` y `END:` | Último color |
+| `STOPPED` | Reposo con los motores parados | Último color |
+ 
+Transiciones: `WAIT_READY` → `CALIBRATING` (al recibir `READY`) → `RUNNING` (tras 200 ms, enviando `START`) → `STOPPING` (obstáculo, enviando `HALT`) → `STOPPED` (tras enviar los tres mensajes finales). El coche nunca sale de `WAIT_READY` sin WiFi y MQTT, como pide el enunciado. El LED solo se refresca al cambiar de color, porque `FastLED.show()` bloquea las interrupciones un instante.
 
 ## 10. Problemas encontrados y cómo los resolvimos  
+| Problema | Síntoma | Causa | Solución |
+| --- | --- | --- | --- |
+| PING mal espaciados | En las pruebas salían el de tiempo 0, otro a ≈ 50 ms y el siguiente a ≈ 4145 ms, en lugar de cada 4 s | El PING lo generaba el Arduino con un tick poco preciso (watchdog) y la latencia serie/WiFi se sumaba | Los PING los genera el ESP32 con su cronómetro desde `START`. Con `PING_SLOT_TIME = true` el `time` es múltiplo exacto de 4000 ms, y se cortan con `HALT` o `END_LAP` |
+| `END_LAP` no se publicaba | Faltaba el mensaje de fin de vuelta | Los nombres del comando serie no coincidían entre placas | Se unificó el protocolo: `END_LAP:<ms>` |
+| Mensajes de pérdida incompletos | A veces no salía la secuencia de 4 mensajes | En pérdidas breves no se llegaba a avisar | `LOST_CONFIRM_MS` = 40 ms, bandera `lostReported` y `STOP_SEARCH` + `LINE_FOUND` solo si se avisó antes. Orden fijo de los 4 mensajes |
+| Oscilaciones en recta y salidas en curva | Zig-zag a velocidad alta | Filtros lentos que retrasaban la derivada y velocidad excesiva (`BASE_SPEED` = 225) | `BASE_SPEED` = 175 y `MIN_CURVE_SPEED` = 95, `E_FILT` = 0,30 y `D_FILT` = 0,35, término `KQ`, y no borrar `filtErr` al recuperar la línea para mantener el sentido de la curva |
+| Giro inicial innecesario | El coche giraba para autocalibrarse | Calibración girando al arrancar | Rangos precargados (`CAL_MIN`/`CAL_MAX`) y calibración al vuelo |
+| Parada fuera de rango | Chocaba o paraba a ≈ 3 cm | Timeout del eco de 2500 µs y exigir 2 lecturas seguidas | Timeout 5500 µs, `closeCount >= 1`, filtrar ecos < 2 cm y `STOP_CM` = 13 |
+ 
+### Observaciones y mejoras
+ 
+- **Tick de 15 ms:** los periodos pedidos (10 y 40 ms) se redondean a 15 y 45 ms. Si se quisiera un control más fino habría que configurar un tick menor, y reajustar `KD`, que depende del periodo.
+- **Sin control de deadlines:** FreeRTOS no avisa si una tarea se pasa de su periodo. Se podría medir el tiempo de cada iteración de Follow.
+- **Credenciales:** el código que se entrega lleva `****` en lugar de las credenciales de eduroam, como indica el enunciado.
 
-## 11. Conclusiones  
+## 11. Vídeo de demostración
+ 
+### Prueba real en clase
+ 
+Vídeo del coche recorriendo el circuito, con el LED en verde siguiendo la línea y la parada final ante el obstáculo.
+ 
+
+https://github.com/user-attachments/assets/343d202c-e8cf-499b-9b8c-d5a7c3e37895
+
+
+
+
+
+## 12. Conclusiones  
 Lo que más nos ha enseñado esta práctica es que repartir bien el trabajo entre las placas simplifica mucho el diseño, y que los detalles de tiempo, el tick de FreeRTOS, el reloj de cada placa y el orden de los mensajes, importan tanto como el algoritmo de control.  
 
 
