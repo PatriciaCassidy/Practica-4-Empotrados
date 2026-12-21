@@ -149,8 +149,74 @@ mosquitto_sub -v -h 193.147.79.117 -p 21883 -t /SETR/2026/3/
 En cuanto a calidad de servicio, la librería Adafruit publica por defecto con QoS 0 (*at most one*, sin garantía de entrega). Si se pierde un mensaje no se reenvía, y por eso comprobamos siempre con el suscriptor que llegan todos.
 
 ## 6. Control del seguimiento de línea: ¿usamos un PID?  
+No usamos un PID completo, sino un controlador **PD no lineal**: proporcional + derivativo + un término cuadrático. Prescindimos de la parte integral porque en un seguidor rápido acumula error en las curvas largas (*windup*) y provoca sobreoscilación y salidas de pista al volver a la recta.
+ 
+### 6.1 Medida de la posición
+ 
+Los tres IR se leen como sensores **analógicos**, como pide el enunciado, y no como digitales. Cada lectura se normaliza entre 0 y 1000 usando el mínimo y el máximo observados (arrancan con `CAL_MIN`/`CAL_MAX` y se amplían al vuelo, así no hace falta girar al empezar). Si el contraste `max - min` es menor que 100 no se fía de la lectura y devuelve 0.
+ 
+Después se calcula el centroide de la línea con pesos continuos. Un sensor solo cuenta si supera `W_MIN` = 180 y su peso es lo que excede de ese valor:
+ 
+```
+err = (-1000*wL + 1000*wR) / (wL + wM + wR)      rango [-1000 (izq), +1000 (der)]
+```
+ 
+### 6.2 Zona muerta y filtros
+ 
+- **Zona muerta suave** (`DEADBAND` = 50): se resta su ancho al error en vez de cortarlo, así no hay escalón al salir del centro.
+- **Filtro paso bajo del error**: `filtErr = 0.30*filtErr + 0.70*err`.
+- **Derivada filtrada**: `dErr = 0.35*dErr + 0.65*(filtErr - lastErr)`.
+ 
+Cuanto menor es el peso del valor anterior, menos retardo introduce el filtro. Con valores altos la derivada llegaba tarde y se producía zig-zag.
+ 
+### 6.3 Ley de control
+ 
+```
+turn = KP*e + KQ*e*(|e|/1000) + KD*de
+```
+ 
+| Constante | Valor | Papel |
+| --- | --- | --- |
+| `KP` | 0,060 | Corrige según el error actual |
+| `KQ` | 0,095 | Casi no actúa con error pequeño (recta estable) y añade mucho giro con error grande (curvas cerradas) |
+| `KD` | 0,45 | Frena el giro cuando el error cambia rápido, para amortiguar las oscilaciones |
+ 
+La derivada se calcula **por iteración** del bucle (no por segundo), así que `KD` depende del periodo del bucle. Si se cambia el tick de FreeRTOS hay que reajustarlo.
+ 
+### 6.4 Ejemplo resuelto (primera iteración tras ver la línea)
+ 
+Lecturas normalizadas: `vL = 0`, `vM = 800`, `vR = 500`, y el estado anterior en 0.
+ 
+1. Pesos: `wL = 0`, `wM = 800 - 180 = 620`, `wR = 500 - 180 = 320`, suma = 940.
+2. Error: `1000*320/940 ≈ 340`, y tras la zona muerta `340 - 50 = 290`.
+3. Filtro: `filtErr = 0,7*290 ≈ 203`; derivada: `dErr = 0,65*(203 - 0) ≈ 132`.
+4. Giro: `0,060*203 ≈ 12,2` + `0,095*203*0,203 ≈ 3,9` + `0,45*132 ≈ 59,5` = **≈ 75**.
+5. Velocidad: `factorCurva = 203/1000 = 0,203`, `spd = 175 - int(0,203*80) = 159`.
+6. Ruedas: `l = 159 + 75 = 234`, `r = 159 - 75 = 84`. Gira a la derecha.
+ 
+En este primer paso domina la derivada, porque `lastErr` era 0. En régimen estable, con `dErr ≈ 0`, el giro sería solo ≈ 16.
+ 
+### 6.5 Velocidad adaptativa y saturación
+ 
+La velocidad base baja linealmente de `BASE_SPEED` = 175 (recta) a `MIN_CURVE_SPEED` = 95 (curva máxima) según `|filtErr|/1000`. Si una rueda supera `MAX_PWM` = 255, el exceso se resta a la otra para conservar la diferencia entre ruedas y, con ella, el radio de giro. Tras recuperar la línea se limita la velocidad a `MIN_CURVE_SPEED` durante `RECOVER_MS` = 100 ms.
 
 ## 7. Pérdida de línea y búsqueda  
+La línea se considera perdida cuando ningún sensor supera `UMBRAL` = 400. El LED se pone en **rojo** en ese instante, y en **verde** en cuanto cualquiera la ve (obligatorio según el enunciado).
+ 
+Secuencia de recuperación:
+ 
+| Instante desde la pérdida | Qué hace el coche | Mensajes |
+| --- | --- | --- |
+| 0 a 40 ms | Arco hacia el último lado visto | Ninguno (se filtran los parpadeos) |
+| 40 ms | Sigue en el arco | `LINE_LOST` + `INIT_SEARCH` (una sola vez, `lostReported`) |
+| hasta 180 ms (`GRACE_MS`) | Arco: rueda exterior a 135 y la interior a 0 | |
+| 180 ms a 5 s | Gira sobre sí mismo a 95 y cambia de sentido cada 450 ms | |
+| más de 5 s | Motores a 0 | |
+| Al recuperar la línea | Reinicia `dErr` y limita la velocidad 100 ms | `STOP_SEARCH` + `LINE_FOUND` (solo si se avisó la pérdida) |
+ 
+Ejemplo: el coche se sale en una curva a la derecha y la recupera 700 ms después. Hace el arco los primeros 180 ms, luego barre: derecha hasta ≈ 630 ms (180 + 450) y después izquierda hasta encontrarla. Envía `LINE_LOST` e `INIT_SEARCH` a los 40 ms, y al encontrarla `STOP_SEARCH` y `LINE_FOUND`. Como la recupera antes de 5 s y manda los mensajes, obtiene la bonificación del 2 % del enunciado.
+ 
+Los cuatro mensajes salen siempre en este orden: `LINE_LOST` → `INIT_LINE_SEARCH` → `STOP_LINE_SEARCH` → `LINE_FOUND`. `LINE_FOUND` solo se envía si antes se envió `LINE_LOST`, como exige el enunciado. Una pérdida de menos de 40 ms no genera mensajes.
 
 ## 8. Detección del obstáculo y distancia final  
 
