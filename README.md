@@ -267,9 +267,7 @@ https://github.com/user-attachments/assets/343d202c-e8cf-499b-9b8c-d5a7c3e37895
 ## 12. Conclusiones  
 Lo que más nos ha enseñado esta práctica es que repartir bien el trabajo entre las placas simplifica mucho el diseño, y que los detalles de tiempo, el tick de FreeRTOS, el reloj de cada placa y el orden de los mensajes, importan tanto como el algoritmo de control.
 
-Hemos cumplido los objetivos del enunciado: el coche sigue la línea usando los infrarrojos como sensores analógicos, avisa por MQTT de todo lo que ocurre en la vuelta (incluidos los mensajes opcionales), recupera la línea si la pierde y se detiene ante el obstáculo dentro del rango de 5 a 8 cm. Además, el uso de FreeRTOS en las dos placas nos ha permitido que el seguimiento de línea tenga siempre prioridad sobre el ultrasonido, el WiFi y los mensajes, algo que con un sketch simple de Arduino habría sido mucho más difícil de garantizar.
-
-Como mejoras, nos habría gustado medir si el seguimiento cumple su periodo (FreeRTOS no avisa de los deadlines incumplidos) y afinar el tick para controlar con más resolución que los 15 ms actuales. También probaríamos a reajustar las constantes del control con más pruebas sobre el circuito real, ya que cada cambio de velocidad o de tick obliga a recalcular parte de ellas. 
+Hemos cumplido los objetivos del enunciado: el coche sigue la línea con los infrarrojos como sensores analógicos, informa por MQTT de toda la vuelta, recupera la línea si la pierde y se detiene ante el obstáculo en el rango de 5 a 8 cm. FreeRTOS nos ha permitido que el seguimiento tenga siempre prioridad sobre el ultrasonido y las comunicaciones. Como mejora, mediríamos si el control cumple su periodo y afinaríamos el tick de 15 ms para ganar resolución.
 
 
 
